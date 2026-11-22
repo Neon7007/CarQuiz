@@ -58,6 +58,9 @@ public class GameManager : MonoBehaviour
     public RectTransform[] moveWithKeyboard;
     public float keyboardMargin = 40f;
 
+    [Header("Цвета вариантов ответа")]
+    public Color optionWrongColor = new Color(0.9f, 0.28f, 0.3f, 1f);
+
     int[] ratingWin = { 15, 25, 40 };
     int[] ratingLose = { 10, 15, 20 };
 
@@ -75,10 +78,24 @@ public class GameManager : MonoBehaviour
     bool inputLocked;
     bool levelFinished;
 
-    RectTransform canvasRect;
+    Color optionNormalColor = Color.white;
+    Canvas rootCanvas;
+    readonly Vector3[] corners = new Vector3[4];
     Vector2[] basePositions;
-    Vector2 inputBasePos;
     float currentShift;
+    float revealBaseX;
+
+    static bool IsHard(CarData c) { return c.difficulty == Difficulty.Hard; }
+    static bool InPool(CarData c, Difficulty d)
+    {
+        return d == Difficulty.Hard ? IsHard(c) : !IsHard(c);
+    }
+
+    static void SetButtonText(Button b, string text)
+    {
+        var t = b.GetComponentInChildren<TMP_Text>();
+        if (t != null) t.text = text;
+    }
 
     void Start()
     {
@@ -89,11 +106,13 @@ public class GameManager : MonoBehaviour
             int idx = i;
             optionButtons[i].onClick.AddListener(() => OnOptionClicked(idx));
         }
+        if (optionButtons.Length > 0)
+            optionNormalColor = optionButtons[0].image.color;
 
-        canvasRect = answerInput.GetComponentInParent<Canvas>().rootCanvas.GetComponent<RectTransform>();
+        rootCanvas = answerInput.GetComponentInParent<Canvas>().rootCanvas;
         if (moveWithKeyboard != null)
             basePositions = moveWithKeyboard.Select(r => r.anchoredPosition).ToArray();
-        inputBasePos = answerInput.GetComponent<RectTransform>().anchoredPosition;
+        revealBaseX = hintRevealButton.GetComponent<RectTransform>().anchoredPosition.x;
 
         Difficulty diff = GameSession.SelectedDifficulty;
         mode = diff == Difficulty.Easy ? AnswerMode.ChooseBrand
@@ -102,7 +121,7 @@ public class GameManager : MonoBehaviour
         bool typing = mode == AnswerMode.Type;
 
         allCars = Resources.LoadAll<CarData>("Cars");
-        cars = allCars.Where(c => c.difficulty == diff)
+        cars = allCars.Where(c => InPool(c, diff))
                       .OrderBy(c => Random.value)
                       .Take(carsPerLevel)
                       .ToList();
@@ -122,13 +141,10 @@ public class GameManager : MonoBehaviour
         submitButton.gameObject.SetActive(typing);
         optionsPanel.SetActive(!typing);
 
-        bool hideBrandHint = mode == AnswerMode.ChooseBrand;
-        hintBrandButton.gameObject.SetActive(!hideBrandHint);
-        if (hideBrandHint)
-        {
-            RectTransform r = hintRevealButton.GetComponent<RectTransform>();
-            r.anchoredPosition = new Vector2(0f, r.anchoredPosition.y);
-        }
+        SetButtonText(hintBrandButton, mode == AnswerMode.ChooseModel
+            ? $"Открыть (-{brandHintCost})"
+            : $"Марка (-{brandHintCost})");
+        SetButtonText(hintRevealButton, $"Показать ответ (-{revealHintCost})");
 
         var placeholder = answerInput.placeholder as TMP_Text;
         if (placeholder != null) placeholder.text = "Марка и модель...";
@@ -154,15 +170,14 @@ public class GameManager : MonoBehaviour
         else OnExitClicked();
     }
 
-
     bool BackPressed()
     {
-#if ENABLE_INPUT_SYSTEM
-        return UnityEngine.InputSystem.Keyboard.current != null
-            && UnityEngine.InputSystem.Keyboard.current.escapeKey.wasPressedThisFrame;
-#else
-        return Input.GetKeyDown(KeyCode.Escape);
-#endif
+    #if ENABLE_INPUT_SYSTEM
+            return UnityEngine.InputSystem.Keyboard.current != null
+                && UnityEngine.InputSystem.Keyboard.current.escapeKey.wasPressedThisFrame;
+    #else
+            return Input.GetKeyDown(KeyCode.Escape);
+    #endif
     }
 
     void ShowPanel(GameObject panel)
@@ -173,18 +188,18 @@ public class GameManager : MonoBehaviour
 
     void LateUpdate()
     {
-        if (basePositions == null || canvasRect == null) return;
+        if (basePositions == null || rootCanvas == null) return;
 
         float target = 0f;
         if (TouchScreenKeyboard.visible)
         {
-            float canvasH = canvasRect.rect.height;
+            float scale = rootCanvas.scaleFactor;
             float kbPx = TouchScreenKeyboard.area.height;
-            float kbUnits = (kbPx > 1f ? kbPx / Screen.height : 0.42f) * canvasH;
+            if (kbPx < 1f) kbPx = Screen.height * 0.42f;
 
-            RectTransform input = answerInput.GetComponent<RectTransform>();
-            float inputBottom = canvasH + inputBasePos.y - input.rect.height * input.pivot.y;
-            target = Mathf.Max(0f, kbUnits + keyboardMargin - inputBottom);
+            answerInput.GetComponent<RectTransform>().GetWorldCorners(corners);
+            float baseBottomPx = corners[0].y - currentShift * scale;
+            target = Mathf.Max(0f, (kbPx + keyboardMargin * scale - baseBottomPx) / scale);
         }
 
         currentShift = Mathf.Lerp(currentShift, target, 15f * Time.deltaTime);
@@ -197,7 +212,11 @@ public class GameManager : MonoBehaviour
     void ShowCar()
     {
         current = cars[index];
-        carImage.sprite = current.hiddenImage;
+
+        Sprite start = current.hiddenImage;
+        if (mode == AnswerMode.ChooseModel && current.mediumHiddenImage != null)
+            start = current.mediumHiddenImage;
+        carImage.sprite = start;
         carImage.preserveAspect = true;
 
         answerInput.text = "";
@@ -209,12 +228,19 @@ public class GameManager : MonoBehaviour
         hintRevealButton.interactable = true;
         inputLocked = false;
 
+        bool leftHint = mode == AnswerMode.Type
+            || (mode == AnswerMode.ChooseModel && current.mediumHiddenImage != null);
+        hintBrandButton.gameObject.SetActive(leftHint);
+
+        RectTransform rr = hintRevealButton.GetComponent<RectTransform>();
+        rr.anchoredPosition = new Vector2(leftHint ? revealBaseX : 0f, rr.anchoredPosition.y);
+
         if (mode != AnswerMode.Type)
             SetupOptions();
-#if UNITY_EDITOR || UNITY_STANDALONE
+        #if UNITY_EDITOR || UNITY_STANDALONE
         else
             answerInput.ActivateInputField();
-#endif
+        #endif
     }
 
     string CorrectOption()
@@ -233,10 +259,12 @@ public class GameManager : MonoBehaviour
         }
         else
         {
-            pool = allCars.Where(c => c.difficulty == current.difficulty)
-                          .OrderBy(c => Random.value).Select(c => c.displayName)
-                   .Concat(allCars.Where(c => c.difficulty != current.difficulty)
-                          .OrderBy(c => Random.value).Select(c => c.displayName));
+            var sameBrand = allCars.Where(c => c != current && c.brand == current.brand)
+                                   .OrderBy(c => Random.value).Take(1).Select(c => c.displayName);
+            var common = allCars.Where(c => !IsHard(c))
+                                .OrderBy(c => Random.value).Select(c => c.displayName);
+            var rest = allCars.OrderBy(c => Random.value).Select(c => c.displayName);
+            pool = sameBrand.Concat(common).Concat(rest);
         }
 
         currentOptions = pool.Where(s => !string.IsNullOrWhiteSpace(s) && s != correct)
@@ -253,7 +281,7 @@ public class GameManager : MonoBehaviour
             if (!has) continue;
 
             optionButtons[i].interactable = true;
-            optionButtons[i].image.color = Color.white;
+            optionButtons[i].image.color = optionNormalColor;
             optionButtons[i].GetComponentInChildren<TMP_Text>().text = currentOptions[i];
         }
     }
@@ -269,7 +297,7 @@ public class GameManager : MonoBehaviour
         else
         {
             optionButtons[i].interactable = false;
-            optionButtons[i].image.color = new Color(1f, 0.5f, 0.5f);
+            optionButtons[i].image.color = optionWrongColor;
             HandleWrong();
         }
     }
@@ -355,8 +383,17 @@ public class GameManager : MonoBehaviour
         if (!TrySpendCoins(brandHintCost)) return;
 
         carBrandHint = true;
-        messageText.text = "Марка: " + current.brand;
         hintBrandButton.interactable = false;
+
+        if (mode == AnswerMode.ChooseModel)
+        {
+            carImage.sprite = current.hiddenImage;
+            messageText.text = "Открыты дополнительные детали";
+        }
+        else
+        {
+            messageText.text = "Марка: " + current.brand;
+        }
     }
 
     public void OnHintReveal()

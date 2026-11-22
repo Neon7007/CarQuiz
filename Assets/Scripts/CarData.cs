@@ -11,6 +11,7 @@ public class CarData : ScriptableObject
 
     [Header("Картинки")]
     public Sprite hiddenImage;
+    public Sprite mediumHiddenImage;
     public Sprite revealedImage;
 
     [Header("Игра")]
